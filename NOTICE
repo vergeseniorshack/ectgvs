@@ -1,0 +1,62 @@
+iCode Workbench
+Copyright (c) 2026 iCode contributors
+
+iCode Workbench is licensed under the Apache License, Version 2.0
+(Apache-2.0). See LICENSE.
+
+Third-party notices
+===================
+
+Libraries
+---------
+Electron (MIT), electron-vite (MIT), Vite (MIT), React (MIT), TypeScript
+(Apache-2.0), xterm.js (MIT), node-pty (MIT), zod (MIT),
+Tailwind CSS (MIT), lucide-react (ISC), electron-builder (MIT),
+PDF.js (Apache-2.0), docx-preview (Apache-2.0), SheetJS Community Edition
+(Apache-2.0), fflate (MIT), JSZip (MIT), Apache ECharts (Apache-2.0),
+zrender (BSD-3-Clause), mtx-decompressor (MPL-2.0), tslib (0BSD).
+The bundled PDF.js viewer carries a local patch
+(shared/build/patches/pdfjs-dist@6.3.289.patch) for sub-pixel page tiling;
+the unmodified library license is included in the build output. Office
+renderer licenses are copied to `vendor/office/` in the build output.
+
+Adapted code
+------------
+Terminal link detection, wrapped-line reconstruction, URL boundary handling,
+link gesture policy, bot-group mention addressing, keyed per-group turn
+serialization, the per-thread room turn model, the bot home layout, the
+MEMORY.md line format with its change history and tidy-up, the chat composer
+shell and its draft/keyboard behaviour, local mail between bots, the PDF
+viewer session, scale preference, scroll restoration, and find-bar patterns,
+and the DOCX archive-budget guard,
+are adapted from an MIT-licensed reference implementation,
+Copyright (c) 2026 Lovecast Inc.
+
+MIT License
+-----------
+Copyright (c) 2026 Lovecast Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Trademarks
+----------
+Claude and Claude Code are trademarks of Anthropic PBC. OpenAI and Codex are
+trademarks of OpenAI. OpenCode, Pi and other agent names are trademarks of
+their respective owners. Their marks appear in iCode only to identify the
+supported tools; their use does not imply endorsement.

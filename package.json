@@ -1,0 +1,32 @@
+{
+  "name": "icode",
+  "version": "0.82.0",
+  "private": true,
+  "description": "iCode Workbench — the universal agent development environment for every agent and platform",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/icodehq/icode-workbench",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/icodehq/icode-workbench.git"
+  },
+  "bugs": {
+    "url": "https://github.com/icodehq/icode-workbench/issues"
+  },
+  "packageManager": "pnpm@11.16.0",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev:renderer": "pnpm -C desktop/renderer dev",
+    "build:renderer": "pnpm -C desktop/renderer build",
+    "typecheck:renderer": "pnpm -C desktop/renderer typecheck",
+    "test:renderer": "pnpm -C desktop/renderer test",
+    "test:e2e:renderer": "pnpm -C desktop/renderer test:e2e",
+    "check:ui": "node scripts/check-ui-boundaries.mjs",
+    "package:desktop": "node desktop/scripts/package.cjs"
+  },
+  "author": {
+    "name": "iCode contributors",
+    "email": "icode-maintainers@users.noreply.github.com"
+  }
+}

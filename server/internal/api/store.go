@@ -1,0 +1,577 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+const schemaVersion = 3
+
+const schemaV1 = `
+CREATE TABLE hosts (
+  id                TEXT PRIMARY KEY NOT NULL,
+  name              TEXT NOT NULL,
+  token_hash        BLOB NOT NULL UNIQUE,
+  token_prefix      TEXT NOT NULL,
+  platform          TEXT NOT NULL DEFAULT '',
+  arch              TEXT NOT NULL DEFAULT '',
+  agent_version     TEXT NOT NULL DEFAULT '',
+  capabilities_json TEXT NOT NULL DEFAULT '{}',
+  created_at        INTEGER NOT NULL,
+  last_seen_at      INTEGER,
+  revoked_at        INTEGER
+) STRICT;
+
+CREATE TABLE enrollment_tokens (
+  id           TEXT PRIMARY KEY NOT NULL,
+  token_hash   BLOB NOT NULL UNIQUE,
+  label        TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  used_at      INTEGER,
+  used_host_id TEXT REFERENCES hosts(id)
+) STRICT;
+
+CREATE TABLE providers (
+  id                TEXT PRIMARY KEY NOT NULL,
+  harness           TEXT NOT NULL,
+  name              TEXT NOT NULL,
+  config_nonce      BLOB NOT NULL,
+  config_ciphertext BLOB NOT NULL,
+  key_version       INTEGER NOT NULL,
+  key_id            TEXT NOT NULL,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE meta (
+  key   TEXT PRIMARY KEY NOT NULL,
+  value BLOB NOT NULL
+) STRICT;
+`
+
+const schemaV2 = `
+CREATE TABLE users (
+  id                   TEXT PRIMARY KEY NOT NULL,
+  name                 TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 80),
+  username             TEXT NOT NULL UNIQUE,
+  password_hash        TEXT NOT NULL,
+  role                 TEXT NOT NULL CHECK (role IN ('admin','member')),
+  status               TEXT NOT NULL DEFAULT 'active'
+                       CHECK (status IN ('active','disabled')),
+  must_change_password INTEGER NOT NULL DEFAULT 0
+                       CHECK (must_change_password IN (0,1)),
+  created_at           INTEGER NOT NULL,
+  updated_at           INTEGER NOT NULL,
+  last_login_at        INTEGER
+) STRICT;
+
+CREATE TABLE auth_sessions (
+  id           TEXT PRIMARY KEY NOT NULL,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash   BLOB NOT NULL UNIQUE,
+  csrf_hash    BLOB NOT NULL,
+  created_at   INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX auth_sessions_user_id ON auth_sessions(user_id);
+CREATE INDEX auth_sessions_expires_at ON auth_sessions(expires_at);
+`
+
+const schemaV3 = `
+CREATE TABLE mobile_devices (
+  id           TEXT PRIMARY KEY NOT NULL,
+  name         TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 80),
+  platform     TEXT NOT NULL DEFAULT '',
+  app_version  TEXT NOT NULL DEFAULT '',
+  public_key   BLOB NOT NULL,
+  token_hash   BLOB NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  last_seen_at INTEGER,
+  revoked_at   INTEGER
+) STRICT;
+
+CREATE INDEX mobile_devices_revoked_at ON mobile_devices(revoked_at);
+`
+
+// Host is one enrolled execution node.
+type Host struct {
+	ID               string
+	Name             string
+	TokenHash        []byte
+	TokenPrefix      string
+	Platform         string
+	Arch             string
+	AgentVersion     string
+	CapabilitiesJSON string
+	CreatedAt        int64
+	LastSeenAt       *int64
+	RevokedAt        *int64
+}
+
+// MobileDevice is one paired mobile companion device.
+type MobileDevice struct {
+	ID          string
+	Name        string
+	Platform    string
+	AppVersion  string
+	PublicKey   []byte
+	TokenHash   []byte
+	TokenPrefix string
+	CreatedAt   int64
+	LastSeenAt  *int64
+	RevokedAt   *int64
+}
+
+// EnrollmentToken is one one-time host enrollment token.
+type EnrollmentToken struct {
+	ID         string
+	TokenHash  []byte
+	Label      string
+	CreatedAt  int64
+	ExpiresAt  int64
+	UsedAt     *int64
+	UsedHostID *string
+}
+
+// ProviderRecord is one encrypted provider configuration.
+type ProviderRecord struct {
+	ID         string
+	Harness    string
+	Name       string
+	Nonce      []byte
+	Ciphertext []byte
+	KeyVersion int
+	KeyID      string
+	CreatedAt  int64
+	UpdatedAt  int64
+}
+
+type store struct {
+	db *sql.DB
+}
+
+func openStore(path string) (*store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	for _, pragma := range []string{
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA synchronous=FULL",
+		"PRAGMA foreign_keys=ON",
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	st := &store{db: db}
+	if err := st.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return st, nil
+}
+
+func (s *store) migrate() error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version > schemaVersion {
+		return fmt.Errorf("api: database schema %d is newer than %d", version, schemaVersion)
+	}
+	if version == schemaVersion {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if version < 1 {
+		if _, err := tx.Exec(schemaV1); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
+			return err
+		}
+	}
+	if version < 2 {
+		if _, err := tx.Exec(schemaV2); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version = 2"); err != nil {
+			return err
+		}
+	}
+	if version < 3 {
+		if _, err := tx.Exec(schemaV3); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version = 3"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *store) Close() error { return s.db.Close() }
+
+func (s *store) insertHost(ctx context.Context, host Host) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO hosts
+(id, name, token_hash, token_prefix, platform, arch, agent_version, capabilities_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		host.ID, host.Name, host.TokenHash, host.TokenPrefix, host.Platform,
+		host.Arch, host.AgentVersion, host.CapabilitiesJSON, host.CreatedAt)
+	return err
+}
+
+func (s *store) hostByTokenHash(ctx context.Context, hash []byte) (Host, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, token_hash, token_prefix, platform, arch,
+agent_version, capabilities_json, created_at, last_seen_at, revoked_at FROM hosts WHERE token_hash = ?`, hash)
+	return scanHost(row)
+}
+
+func (s *store) hostByID(ctx context.Context, id string) (Host, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, token_hash, token_prefix, platform, arch,
+agent_version, capabilities_json, created_at, last_seen_at, revoked_at FROM hosts WHERE id = ?`, id)
+	return scanHost(row)
+}
+
+func (s *store) listHosts(ctx context.Context) ([]Host, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, token_hash, token_prefix, platform, arch,
+agent_version, capabilities_json, created_at, last_seen_at, revoked_at FROM hosts ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hosts []Host
+	for rows.Next() {
+		host, err := scanHost(rows)
+		if err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, rows.Err()
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanHost(row rowScanner) (Host, error) {
+	var host Host
+	var lastSeen, revoked sql.NullInt64
+	err := row.Scan(&host.ID, &host.Name, &host.TokenHash, &host.TokenPrefix,
+		&host.Platform, &host.Arch, &host.AgentVersion, &host.CapabilitiesJSON,
+		&host.CreatedAt, &lastSeen, &revoked)
+	if err != nil {
+		return Host{}, err
+	}
+	if lastSeen.Valid {
+		host.LastSeenAt = &lastSeen.Int64
+	}
+	if revoked.Valid {
+		host.RevokedAt = &revoked.Int64
+	}
+	return host, nil
+}
+
+func (s *store) updateHostHello(ctx context.Context, id, platform, arch, version, capabilities string, now int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET platform = ?, arch = ?, agent_version = ?,
+capabilities_json = ?, last_seen_at = ? WHERE id = ? AND revoked_at IS NULL`,
+		platform, arch, version, capabilities, now, id)
+	return err
+}
+
+func (s *store) touchHost(ctx context.Context, id string, now int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL`, now, id)
+	return err
+}
+
+func (s *store) revokeHost(ctx context.Context, id string, now int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET revoked_at = ? WHERE id = ?`, now, id)
+	return err
+}
+
+func (s *store) updateHostName(ctx context.Context, id, name string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET name = ? WHERE id = ?`, name, id)
+	return err
+}
+
+func (s *store) insertEnrollmentToken(ctx context.Context, token EnrollmentToken) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO enrollment_tokens
+(id, token_hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		token.ID, token.TokenHash, token.Label, token.CreatedAt, token.ExpiresAt)
+	return err
+}
+
+func (s *store) listEnrollmentTokens(ctx context.Context) ([]EnrollmentToken, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, token_hash, label, created_at, expires_at, used_at, used_host_id
+FROM enrollment_tokens ORDER BY created_at DESC, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var tokens []EnrollmentToken
+	for rows.Next() {
+		var token EnrollmentToken
+		var usedAt sql.NullInt64
+		var usedHost sql.NullString
+		if err := rows.Scan(&token.ID, &token.TokenHash, &token.Label, &token.CreatedAt,
+			&token.ExpiresAt, &usedAt, &usedHost); err != nil {
+			return nil, err
+		}
+		if usedAt.Valid {
+			token.UsedAt = &usedAt.Int64
+		}
+		if usedHost.Valid {
+			token.UsedHostID = &usedHost.String
+		}
+		tokens = append(tokens, token)
+	}
+	return tokens, rows.Err()
+}
+
+func (s *store) deleteEnrollmentToken(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollment_tokens WHERE id = ?`, id)
+	return err
+}
+
+// redeemEnrollmentToken consumes a token and inserts the host atomically.
+func (s *store) redeemEnrollmentToken(ctx context.Context, hash []byte, host Host, now int64) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var tokenID string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM enrollment_tokens
+WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`, hash, now).Scan(&tokenID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO hosts
+(id, name, token_hash, token_prefix, platform, arch, agent_version, capabilities_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		host.ID, host.Name, host.TokenHash, host.TokenPrefix, host.Platform,
+		host.Arch, host.AgentVersion, host.CapabilitiesJSON, host.CreatedAt); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE enrollment_tokens
+SET used_at = ?, used_host_id = ? WHERE id = ? AND used_at IS NULL`, now, host.ID, tokenID)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if changed == 0 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *store) insertProvider(ctx context.Context, rec ProviderRecord) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO providers
+(id, harness, name, config_nonce, config_ciphertext, key_version, key_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Harness, rec.Name, rec.Nonce, rec.Ciphertext, rec.KeyVersion,
+		rec.KeyID, rec.CreatedAt, rec.UpdatedAt)
+	return err
+}
+
+func (s *store) updateProvider(ctx context.Context, rec ProviderRecord) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE providers SET name = ?, config_nonce = ?,
+config_ciphertext = ?, key_version = ?, key_id = ?, updated_at = ? WHERE id = ?`,
+		rec.Name, rec.Nonce, rec.Ciphertext, rec.KeyVersion, rec.KeyID, rec.UpdatedAt, rec.ID)
+	return err
+}
+
+func (s *store) provider(ctx context.Context, id string) (ProviderRecord, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, harness, name, config_nonce, config_ciphertext,
+key_version, key_id, created_at, updated_at FROM providers WHERE id = ?`, id)
+	return scanProvider(row)
+}
+
+func (s *store) providers(ctx context.Context) ([]ProviderRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, harness, name, config_nonce, config_ciphertext,
+key_version, key_id, created_at, updated_at FROM providers ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var records []ProviderRecord
+	for rows.Next() {
+		rec, err := scanProvider(rows)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, rec)
+	}
+	return records, rows.Err()
+}
+
+func scanProvider(row rowScanner) (ProviderRecord, error) {
+	var rec ProviderRecord
+	err := row.Scan(&rec.ID, &rec.Harness, &rec.Name, &rec.Nonce, &rec.Ciphertext,
+		&rec.KeyVersion, &rec.KeyID, &rec.CreatedAt, &rec.UpdatedAt)
+	return rec, err
+}
+
+func (s *store) deleteProvider(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM providers WHERE id = ?`, id)
+	return err
+}
+
+func (s *store) providerCount(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM providers`).Scan(&count)
+	return count, err
+}
+
+func (s *store) insertMobileDevice(ctx context.Context, device MobileDevice) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mobile_devices
+(id, name, platform, app_version, public_key, token_hash, token_prefix, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		device.ID, device.Name, device.Platform, device.AppVersion, device.PublicKey,
+		device.TokenHash, device.TokenPrefix, device.CreatedAt)
+	return err
+}
+
+func (s *store) mobileDeviceByTokenHash(ctx context.Context, hash []byte) (MobileDevice, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, platform, app_version, public_key,
+token_hash, token_prefix, created_at, last_seen_at, revoked_at
+FROM mobile_devices WHERE token_hash = ?`, hash)
+	return scanMobileDevice(row)
+}
+
+func (s *store) mobileDeviceByID(ctx context.Context, id string) (MobileDevice, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, platform, app_version, public_key,
+token_hash, token_prefix, created_at, last_seen_at, revoked_at
+FROM mobile_devices WHERE id = ?`, id)
+	return scanMobileDevice(row)
+}
+
+func (s *store) listMobileDevices(ctx context.Context) ([]MobileDevice, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, platform, app_version, public_key,
+token_hash, token_prefix, created_at, last_seen_at, revoked_at
+FROM mobile_devices ORDER BY created_at DESC, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var devices []MobileDevice
+	for rows.Next() {
+		device, err := scanMobileDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		devices = append(devices, device)
+	}
+	return devices, rows.Err()
+}
+
+func (s *store) renameMobileDevice(ctx context.Context, id, name string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE mobile_devices SET name = ? WHERE id = ? AND revoked_at IS NULL`, name, id)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *store) revokeMobileDevice(ctx context.Context, id string, now int64) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE mobile_devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, id)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *store) touchMobileDevice(ctx context.Context, id string, now int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE mobile_devices SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL`, now, id)
+	return err
+}
+
+func scanMobileDevice(row rowScanner) (MobileDevice, error) {
+	var device MobileDevice
+	var lastSeen, revoked sql.NullInt64
+	err := row.Scan(&device.ID, &device.Name, &device.Platform, &device.AppVersion,
+		&device.PublicKey, &device.TokenHash, &device.TokenPrefix, &device.CreatedAt,
+		&lastSeen, &revoked)
+	if err != nil {
+		return MobileDevice{}, err
+	}
+	if lastSeen.Valid {
+		device.LastSeenAt = &lastSeen.Int64
+	}
+	if revoked.Valid {
+		device.RevokedAt = &revoked.Int64
+	}
+	return device, nil
+}
+
+func (s *store) meta(ctx context.Context, key string) ([]byte, bool, error) {
+	var value []byte
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return value, true, nil
+}
+
+func (s *store) setMeta(ctx context.Context, key string, value []byte) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO meta(key, value) VALUES (?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}

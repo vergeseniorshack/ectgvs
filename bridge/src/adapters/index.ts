@@ -1,0 +1,17 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { ClaudeAdapter } from './claude'
+import { CodexAppServerAdapter } from './codex/app-server'
+import { OpencodeAdapter } from './opencode'
+import { PiAdapter } from './pi'
+import type { AgentAdapter } from './types'
+
+export function createAdapters(): AgentAdapter[] {
+  return [
+    new ClaudeAdapter(),
+    new CodexAppServerAdapter(),
+    new OpencodeAdapter(),
+    new PiAdapter(),
+  ]
+}
+
+export type { AgentAdapter }

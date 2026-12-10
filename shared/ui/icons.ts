@@ -1,0 +1,41 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+/**
+ * The shared icon set. Components import icons from here so the visual
+ * language can change in one place; harness and brand marks stay separate.
+ */
+export {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Copy,
+  File,
+  FileArchive,
+  FileChartColumn,
+  FileCode,
+  FileCog,
+  FileImage,
+  FileJson,
+  FileKey,
+  FileLock,
+  FileMusic,
+  FileSpreadsheet,
+  FileText,
+  FileType,
+  FileVideo,
+  Folder,
+  FolderOpen,
+  Ellipsis,
+  ImageOff,
+  Paperclip,
+  Plus,
+  Quote,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldQuestion,
+  Square,
+  WrapText,
+  X,
+} from 'lucide-react'
+export type { LucideIcon } from 'lucide-react'

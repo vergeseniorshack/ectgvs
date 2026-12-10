@@ -1,0 +1,141 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+export {}
+
+export type WslBridgeState = 'starting' | 'running' | 'retrying' | 'error' | 'stopped'
+
+export interface WslDistro {
+  name: string
+  state: string
+  version: number
+  default: boolean
+}
+
+export interface WslHostStatus {
+  distro: string
+  name: string
+  hostId: string | null
+  online: boolean
+  bridge: WslBridgeState
+  error: string | null
+  autoAdded: boolean
+}
+
+export interface WslSnapshot {
+  supported: boolean
+  guestAvailable: boolean
+  error: string | null
+  distros: WslDistro[]
+  hosts: WslHostStatus[]
+}
+
+export type UpdateStatus =
+  | 'disabled'
+  | 'idle'
+  | 'checking'
+  | 'not-available'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+export interface UpdateState {
+  status: UpdateStatus
+  autoCheck: boolean
+  supported: boolean
+  currentVersion: string
+  version?: string
+  percent?: number
+  message?: string
+  checkedAt?: number | null
+}
+
+declare global {
+  interface Window {
+    icodeShell?: {
+      platform: string
+      versions: {
+        electron: string
+        chrome: string
+        node: string
+      }
+      appVersion: () => Promise<string>
+      openExternalUrl: (url: string) => Promise<{ ok: boolean; reason?: string }>
+      updates: {
+        state: () => Promise<UpdateState | null>
+        check: () => Promise<UpdateState | null>
+        download: () => Promise<UpdateState | null>
+        install: () => Promise<boolean>
+        setAutoCheck: (enabled: boolean) => Promise<UpdateState | null>
+        onState: (callback: (state: UpdateState) => void) => () => void
+      }
+      runtime: {
+        info: () => Promise<{
+          embedded: boolean
+          apiOrigin: string | null
+          wsOrigin: string | null
+          localHostId?: string | null
+        } | null>
+      }
+      wsl: {
+        snapshot: () => Promise<WslSnapshot | null>
+        refresh: () => Promise<WslSnapshot | null>
+        add: (distro: string) => Promise<WslSnapshot | null>
+        remove: (distro: string) => Promise<WslSnapshot | null>
+        retry: (distro: string) => Promise<WslSnapshot | null>
+        removeByHostId: (hostId: string) => Promise<boolean>
+        onChanged: (callback: (snapshot: WslSnapshot) => void) => () => void
+      }
+      dialog: {
+        pickDirectory: (options?: {
+          defaultPath?: string
+          title?: string
+          buttonLabel?: string
+        }) => Promise<string | null>
+      }
+      clipboard: {
+        readText: () => Promise<string>
+        writeText: (text: string) => Promise<boolean>
+        readCopiedFiles: () => Promise<Array<{
+          name: string
+          mime: string
+          size: number
+          dataBase64?: string
+          error?: 'too-large' | 'unreadable'
+        }>>
+      }
+      files: {
+        openExternal: (request: {
+          hostId: string
+          worktreeId: string
+          path: string
+          fileName?: string
+        }) => Promise<{ ok: boolean; reason?: string }>
+        saveCopy: (request: {
+          hostId: string
+          worktreeId: string
+          path: string
+          fileName?: string
+        }) => Promise<{ ok: boolean; reason?: string }>
+        openPath: (absolutePath: string) => Promise<{ ok: boolean; reason?: string }>
+        revealInOs: (absolutePath: string) => Promise<{ ok: boolean; reason?: string }>
+      }
+      preview: {
+        enabled: boolean
+        partition: string
+        bind: (originKey: string, grantUrl: string) => Promise<{
+          url?: string
+          bindingId?: string
+          error?: string
+        } | null>
+        unbind: (originKey: string, bindingId: string) => void
+      }
+      window: {
+        minimize: () => void
+        toggleMaximize: () => void
+        close: () => void
+        isMaximized: () => Promise<boolean>
+        onMaximizedChange: (callback: (value: boolean) => void) => () => void
+      }
+    }
+  }
+}

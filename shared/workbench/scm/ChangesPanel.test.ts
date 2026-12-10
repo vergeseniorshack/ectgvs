@@ -1,0 +1,238 @@
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ChangesPanel, clearChangesPanelStatusCache } from '@shared/workbench/scm/ChangesPanel'
+import type { OpenDiffInput, WorktreeTabIdentity } from '@shared/workbench/workspace-tabs'
+
+function jsonResponse(status: number, value: unknown): Response {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+const identity: WorktreeTabIdentity = { hostId: 'hst_1', repoId: 'repo_1', worktreeId: 'wt_1' }
+const README = {
+  path: 'README.md',
+  code: ' M',
+  area: 'unstaged',
+  status: 'modified',
+  additions: 1,
+  deletions: 1,
+}
+
+describe('ChangesPanel', () => {
+  let container: HTMLDivElement
+  let root: Root
+  let calls: Array<{ path: string; body: Record<string, unknown> }>
+  let staged: boolean
+  let fetchMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    clearChangesPanelStatusCache()
+    staged = false
+    calls = []
+    fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://test.local')
+      const body = init?.body === undefined ? {} : JSON.parse(String(init.body)) as Record<string, unknown>
+      calls.push({ path: url.pathname, body })
+      if (url.pathname.endsWith('/git/status')) {
+        return jsonResponse(200, {
+          branch: 'main',
+          headOid: 'abc123',
+          upstream: 'origin/main',
+          ahead: 0,
+          behind: 0,
+          staged: staged ? [{ ...README, area: 'staged', code: 'M ' }] : [],
+          unstaged: staged ? [] : [README],
+          untracked: [],
+          conflicted: [],
+          clean: false,
+          statusLength: 1,
+          revision: 'rev-1',
+        })
+      }
+      if (url.pathname.endsWith('/git/operationState')) {
+        return jsonResponse(200, { operation: '' })
+      }
+      if (url.pathname.endsWith('/git/remotes')) {
+        return jsonResponse(200, { remotes: [] })
+      }
+      if (url.pathname.endsWith('/git/stage')) {
+        staged = true
+        return jsonResponse(200, { outcomes: [{ path: 'README.md', outcome: 'applied' }], applied: 1, skipped: 0, failed: 0 })
+      }
+      if (url.pathname.endsWith('/git/unstage')) {
+        staged = false
+        return jsonResponse(200, { outcomes: [{ path: 'README.md', outcome: 'applied' }], applied: 1, skipped: 0, failed: 0 })
+      }
+      if (url.pathname.endsWith('/git/commit')) {
+        staged = false
+        return jsonResponse(200, { oid: 'def456', shortOid: 'def4560', subject: 'web commit', files: 1 })
+      }
+      return jsonResponse(404, { error: { code: 'not_found', message: 'missing' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+    vi.unstubAllGlobals()
+  })
+
+  async function render(): Promise<void> {
+    await act(async () => {
+      root.render(createElement(ChangesPanel, {
+        identity,
+        onOpenDiff: (_identity: WorktreeTabIdentity, _input: OpenDiffInput) => undefined,
+        onOpenFile: () => undefined,
+        onOpenHistory: () => undefined,
+      }))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+    })
+  }
+
+  function button(label: string): HTMLButtonElement | undefined {
+    return Array.from(document.querySelectorAll('button')).find(
+      (element) => element.getAttribute('aria-label') === label,
+    )
+  }
+
+  it('stages a path and commits the staged change', async () => {
+    await render()
+    expect(document.body.textContent).toContain('README.md')
+    expect(document.body.textContent).toContain('Changes')
+
+    await act(async () => {
+      button('Stage README.md')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+    })
+    const stageCall = calls.find((call) => call.path.endsWith('/git/stage'))
+    expect(stageCall?.body.targets).toEqual([
+      { path: 'README.md', area: 'unstaged', status: 'modified' },
+    ])
+    expect(document.body.textContent).toContain('Staged')
+
+    const message = document.querySelector('textarea[aria-label="Commit message"]') as HTMLTextAreaElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(message, 'web commit')
+      message.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const commit = Array.from(document.querySelectorAll('button')).find(
+      (element) => element.textContent?.trim() === 'Commit',
+    )
+    await act(async () => {
+      commit?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+    })
+    const commitCall = calls.find((call) => call.path.endsWith('/git/commit'))
+    expect(commitCall?.body.message).toBe('web commit')
+  })
+
+  it('generates a shaped commit message and opts into commit all', async () => {
+    await render()
+    const message = document.querySelector('textarea[aria-label="Commit message"]') as HTMLTextAreaElement
+    expect(message.value).toBe('')
+    const magic = button('Generate commit message')
+    expect(magic?.disabled).toBe(false)
+    await act(async () => {
+      magic?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+    })
+    expect(message.value).toBe('docs: update README')
+    const commitAll = document.querySelector('input[type="checkbox"]') as HTMLInputElement
+    expect(commitAll.checked).toBe(true)
+  })
+
+  it('resizes the commit composer and resets with double-click', async () => {
+    localStorage.removeItem('icode.web.scm.composerHeight')
+    await render()
+    const separator = document.querySelector<HTMLElement>(
+      '[role="separator"][aria-label="Resize commit message area"]',
+    )
+    expect(separator).not.toBeNull()
+    expect(separator?.getAttribute('aria-valuenow')).toBe('148')
+    await act(async () => {
+      separator?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    })
+    expect(separator?.getAttribute('aria-valuenow')).toBe('164')
+    expect(localStorage.getItem('icode.web.scm.composerHeight')).toBe('164')
+    await act(async () => {
+      separator?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    expect(separator?.getAttribute('aria-valuenow')).toBe('148')
+    expect(localStorage.getItem('icode.web.scm.composerHeight')).toBe('148')
+    localStorage.removeItem('icode.web.scm.composerHeight')
+  })
+
+  it('paints the cached snapshot immediately while refreshing on remount', async () => {
+    await render()
+    expect(document.body.textContent).toContain('README.md')
+
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+
+    let resolveStatus: (response: Response) => void = () => undefined
+    const pendingStatus = new Promise<Response>((resolve) => {
+      resolveStatus = resolve
+    })
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname.endsWith('/git/status')) return pendingStatus
+      if (url.pathname.endsWith('/git/operationState')) {
+        return jsonResponse(200, { operation: '' })
+      }
+      if (url.pathname.endsWith('/git/remotes')) {
+        return jsonResponse(200, { remotes: [] })
+      }
+      return jsonResponse(404, { error: { code: 'not_found', message: 'missing' } })
+    })
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+
+    await act(async () => {
+      root.render(createElement(ChangesPanel, {
+        identity,
+        onOpenDiff: (_identity: WorktreeTabIdentity, _input: OpenDiffInput) => undefined,
+        onOpenFile: () => undefined,
+        onOpenHistory: () => undefined,
+      }))
+    })
+    expect(document.body.textContent).toContain('README.md')
+    expect(document.body.querySelector('[aria-busy="true"]')).toBeNull()
+
+    await act(async () => {
+      resolveStatus(jsonResponse(200, {
+        branch: 'refreshed',
+        headOid: 'abc123',
+        upstream: 'origin/refreshed',
+        ahead: 0,
+        behind: 0,
+        staged: [],
+        unstaged: [README],
+        untracked: [],
+        conflicted: [],
+        clean: false,
+        statusLength: 1,
+        revision: 'rev-2',
+      }))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+    })
+    expect(document.body.textContent).toContain('refreshed')
+  })
+})

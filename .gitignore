@@ -1,0 +1,47 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+# Dependencies and build output
+node_modules/
+out/
+dist/
+dist-*/
+.cache/
+
+# Generated release packages
+*.deb
+*.AppImage
+*.blockmap
+
+# Local acceptance evidence, smoke runs and packaging inputs. These are
+# machine-local outputs, never product source.
+artifacts/
+
+# Logs and OS noise.
+*.log
+.DS_Store
+
+# Root build output. Packaging assets are tracked under resources/build/.
+/build/
+/index.js
+/C:*Temp/
+
+# Documentation (not versioned)
+docs/
+
+# Go host module build output. Never commit compiled binaries.
+server/**/bin/
+/server/icode-api
+/server/icodelet
+
+# Local design references (prototype, mascot assets). Not versioned.
+design/
+prototype/
+
+# Desktop runtime binaries and renderer output
+/desktop/runtime/
+desktop/renderer/dist/
+/desktop/release/
+
+# Playwright E2E output
+test-results/
+playwright-report/
+blob-report/

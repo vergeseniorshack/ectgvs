@@ -1,0 +1,41 @@
+/* 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh */
+/*
+ * Tailwind theme mapping for the shared design tokens. Import after
+ * `@import 'tailwindcss'` and after `tokens.css` in every app entry CSS.
+ */
+@theme {
+  --color-canvas: var(--ic-canvas);
+  --color-panel: var(--ic-bg);
+  --color-panel-raised: var(--ic-raised);
+  --color-line: var(--ic-border);
+  --color-line-strong: var(--ic-border-strong);
+  --color-ink: var(--ic-text);
+  --color-muted: var(--ic-muted);
+  --color-accent: var(--ic-accent);
+  --color-accent-ink: var(--ic-on-accent);
+  --color-brand: var(--ic-green);
+  --color-blue: var(--ic-blue);
+  --color-danger: var(--ic-red);
+  --color-warning: var(--ic-orange);
+  --color-success: var(--ic-green);
+  --shadow-card: var(--ic-elev-2);
+  --shadow-panel: var(--ic-elev-2);
+  --shadow-sidebar: var(--ic-elev-1);
+  --shadow-segment: var(--ic-elev-1);
+  --shadow-workbench: var(--ic-elev-2);
+  --font-sans: var(--ic-font-ui);
+  --font-mono: var(--ic-font-mono);
+  --text-label: 11px;
+  --text-label--line-height: 14px;
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+  --text-title: 15px;
+  --text-title--line-height: 22px;
+  --radius-xs: var(--ic-radius-xs);
+  --radius-sm: var(--ic-radius-sm);
+  --radius-md: var(--ic-radius);
+  --radius-lg: var(--ic-radius);
+  --radius-xl: var(--ic-radius-xl);
+  --ease-standard: var(--ic-ease);
+  --ease-out: var(--ic-ease-out);
+}

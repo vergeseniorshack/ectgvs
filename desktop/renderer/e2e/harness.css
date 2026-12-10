@@ -1,0 +1,7 @@
+/* 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh */
+/* The desktop shell enforces a 960px floor; the shared chat pane is tested at
+   phone and wide viewports too, so the harness restores a responsive canvas. */
+body {
+  min-width: 0;
+  background: var(--color-canvas);
+}
